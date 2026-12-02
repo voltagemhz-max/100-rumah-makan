@@ -1,4 +1,3 @@
-
 const express = require('express');
 const path = require('path');
 const { Pool } = require('pg');
@@ -11,10 +10,11 @@ app.use(express.static(path.join(__dirname, 'public')));
 const pool = new Pool({
   connectionString: process.env.DATABASE_URL,
   ssl: { rejectUnauthorized: false },
-  max: 1
+  max: 1,
+  connectionTimeoutMillis: 8000
 });
+pool.on('error', e => console.error('pool error', e.message));
 
-// nama API -> nama tabel di Supabase
 const T = {
   customers: 'pelanggan',
   employees: 'karyawan',
@@ -22,7 +22,6 @@ const T = {
   tables: 'meja',
   orders: 'pesanan'
 };
-// kolom yang dikirim website
 const K = {
   customers: ['nama', 'telepon', 'alamat'],
   employees: ['nama', 'jabatan', 'shift', 'telepon'],
@@ -65,7 +64,6 @@ function match(key, cols) {
   return cols.find(x => x.toLowerCase() !== 'id' && x.toLowerCase().startsWith(k)) || null;
 }
 
-// ubah baris DB ke nama kolom yang dipakai website
 function outRow(row, name, cols) {
   const o = { ...row };
   for (const key of K[name]) {
@@ -116,11 +114,35 @@ const exists = (req, res, next) =>
     ? next()
     : res.status(404).json({ error: 'Data tidak ditemukan' });
 
+// Halaman tes sementara: buka /api/debug
+app.get('/api/debug', async (req, res) => {
+  const out = { punyaDatabaseUrl: !!process.env.DATABASE_URL, tabel: {} };
+  try {
+    const u = new URL(process.env.DATABASE_URL);
+    out.host = u.hostname;
+    out.port = u.port;
+    out.user = u.username;
+  } catch (e) {
+    out.urlError = 'DATABASE_URL kosong atau bentuknya salah';
+  }
+  for (const [api, tbl] of Object.entries(T)) {
+    try {
+      const r = await pool.query(`select count(*)::int as n from "${tbl}"`);
+      out.tabel[api] = 'OK, jumlah baris: ' + r.rows[0].n;
+    } catch (e) {
+      out.tabel[api] = 'ERROR: ' + e.message;
+    }
+  }
+  res.json(out);
+});
+
 app.get('/api/:res', exists, wrap(async (req, res) => {
   const name = req.params.res;
   const cols = await getCols(T[name]);
-  const r = await pool.query(`select * from "${T[name]}" order by id`);
-  res.json(r.rows.map(row => outRow(row, name, cols)));
+  const r = await pool.query(`select * from "${T[name]}"`);
+  const rows = r.rows.map(row => outRow(row, name, cols));
+  rows.sort((a, b) => (a.id || 0) - (b.id || 0));
+  res.json(rows);
 }));
 
 app.post('/api/:res', exists, wrap(async (req, res) => {
@@ -164,7 +186,6 @@ app.delete('/api/:res/:id', exists, wrap(async (req, res) => {
   }
 }));
 
-// Lokal: node index.js. Vercel: memakai app yang diekspor.
 if (require.main === module) {
   app.listen(PORT, () => console.log(`Server berjalan di http://localhost:${PORT}`));
 }
